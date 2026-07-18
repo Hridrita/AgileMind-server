@@ -107,6 +107,7 @@ app.get("/api/items", async (req, res) => {
 });
 
 app.get("/api/items/:id", async (req, res) => {
+    res.set("Cache-Control", "no-store");
   try {
     const { id } = req.params;
     if (!ObjectId.isValid(id))
@@ -124,25 +125,32 @@ app.get("/api/items/:id", async (req, res) => {
 
 app.post("/api/items", async (req, res) => {
   try {
-    const { 
-      title, 
-      shortDescription, 
-      fullDescription, 
-      price, 
-      category, 
+    const {
+      title,
+      shortDescription,
+      fullDescription,
+      price,
+      category,
       imageUrl,
       rating = 0,
       location = "Online",
-      progress = 0,        // ← নতুন ফিল্ড
-      storyPoints = 0,     // ← নতুন ফিল্ড
+      progress = 0, // ← নতুন ফিল্ড
+      storyPoints = 0, // ← নতুন ফিল্ড
       framework = "Scrum", // ← নতুন ফিল্ড
       teamSize = 3,
-      members = []          
+      members = [],
     } = req.body;
 
-    if (!title || !shortDescription || !fullDescription || !price || !category) {
-      return res.status(400).json({ 
-        error: "Please provide all required fields: title, shortDescription, fullDescription, price, category" 
+    if (
+      !title ||
+      !shortDescription ||
+      !fullDescription ||
+      !price ||
+      !category
+    ) {
+      return res.status(400).json({
+        error:
+          "Please provide all required fields: title, shortDescription, fullDescription, price, category",
       });
     }
 
@@ -152,23 +160,25 @@ app.post("/api/items", async (req, res) => {
       fullDescription,
       price: parseFloat(price),
       category,
-      imageUrl: imageUrl || "https://via.placeholder.com/300x200/4F46E5/FFFFFF?text=AgileMind",
+      imageUrl:
+        imageUrl ||
+        "https://via.placeholder.com/300x200/4F46E5/FFFFFF?text=AgileMind",
       rating: parseFloat(rating) || 0,
       location: location || "Online",
-      progress: parseInt(progress) || 0,        
-      storyPoints: parseInt(storyPoints) || 0,  
-      framework: framework || "Scrum",          
+      progress: parseInt(progress) || 0,
+      storyPoints: parseInt(storyPoints) || 0,
+      framework: framework || "Scrum",
       teamSize: parseInt(teamSize) || 3,
-      members: members || [],       
+      members: members || [],
       createdAt: new Date(),
-      updatedAt: new Date()
+      updatedAt: new Date(),
     };
 
     const result = await db.collection("items").insertOne(newItem);
-    
+
     res.status(201).json({
       message: "Item created successfully",
-      item: { ...newItem, _id: result.insertedId }
+      item: { ...newItem, _id: result.insertedId },
     });
   } catch (error) {
     console.error("Error creating item:", error);
@@ -183,21 +193,33 @@ app.put("/api/items/:id", async (req, res) => {
       return res.status(400).json({ error: "Invalid item ID" });
     }
 
-    const { 
-      title, 
-      shortDescription, 
-      fullDescription, 
-      price, 
-      category, 
+    const {
+      title,
+      shortDescription,
+      fullDescription,
+      price,
+      category,
       imageUrl,
       rating,
       location,
-      progress,       
-      storyPoints,     
-      framework,      
+      progress,
+      storyPoints,
+      framework,
       teamSize,
-      members         
+      members,
     } = req.body;
+
+    // Calculate teamSize from members array if provided
+    let finalTeamSize = teamSize;
+    let finalMembers = members || [];
+
+    // If members array is provided, calculate size from it
+    if (members && Array.isArray(members)) {
+      finalTeamSize = members.length;
+      finalMembers = members;
+    } else if (teamSize !== undefined) {
+      finalTeamSize = parseInt(teamSize) || 0;
+    }
 
     const updateData = {
       title,
@@ -211,15 +233,19 @@ app.put("/api/items/:id", async (req, res) => {
       progress: parseInt(progress) || 0,
       storyPoints: parseInt(storyPoints) || 0,
       framework: framework || "Scrum",
-      teamSize: parseInt(teamSize) || 3,
-      members: members || [],
-      updatedAt: new Date()
+      teamSize: finalTeamSize,
+      members: finalMembers,
+      updatedAt: new Date(),
     };
 
-    const result = await db.collection("items").updateOne(
-      { _id: new ObjectId(id) },
-      { $set: updateData }
-    );
+    // Remove undefined fields
+    Object.keys(updateData).forEach(key => {
+      if (updateData[key] === undefined) delete updateData[key];
+    });
+
+    const result = await db
+      .collection("items")
+      .updateOne({ _id: new ObjectId(id) }, { $set: updateData });
 
     if (result.matchedCount === 0) {
       return res.status(404).json({ error: "Item not found" });
@@ -227,7 +253,7 @@ app.put("/api/items/:id", async (req, res) => {
 
     res.json({
       message: "Item updated successfully",
-      item: { ...updateData, _id: id }
+      item: { ...updateData, _id: id },
     });
   } catch (error) {
     console.error("Error updating item:", error);
@@ -440,7 +466,6 @@ Respond ONLY in valid JSON: { "storyPoints": number, "reasoning": "1-2 sentence 
   }
 });
 
-
 // ==================== TASK SCHEMA ====================
 // MongoDB তে Tasks collection এর জন্য Schema তৈরি করুন
 
@@ -448,13 +473,15 @@ Respond ONLY in valid JSON: { "storyPoints": number, "reasoning": "1-2 sentence 
 
 // Get all tasks for a project
 app.get("/api/projects/:projectId/tasks", async (req, res) => {
+    res.set("Cache-Control", "no-store");
   try {
     const { projectId } = req.params;
     if (!ObjectId.isValid(projectId)) {
       return res.status(400).json({ error: "Invalid project ID" });
     }
 
-    const tasks = await db.collection("tasks")
+    const tasks = await db
+      .collection("tasks")
       .find({ projectId: projectId })
       .sort({ createdAt: -1 })
       .toArray();
@@ -470,23 +497,25 @@ app.get("/api/projects/:projectId/tasks", async (req, res) => {
 // Create new task
 app.post("/api/tasks", async (req, res) => {
   try {
-    const { 
-      title, 
-      description, 
-      projectId, 
-      assignee, 
+    const {
+      title,
+      description,
+      projectId,
+      assignee,
       priority = "medium",
       status = "todo",
       storyPoints = 0,
       dueDate,
       tags = [],
-      creatorId,      // ← real user id from session
-      creatorEmail,   // ← real email from session
-      creatorName     // ← for display
+      creatorId, // ← real user id from session
+      creatorEmail, // ← real email from session
+      creatorName, // ← for display
     } = req.body;
 
     if (!title || !projectId) {
-      return res.status(400).json({ error: "Title and projectId are required" });
+      return res
+        .status(400)
+        .json({ error: "Title and projectId are required" });
     }
     if (!creatorId) {
       return res.status(400).json({ error: "creatorId is required" });
@@ -495,7 +524,9 @@ app.post("/api/tasks", async (req, res) => {
       return res.status(400).json({ error: "Invalid project ID" });
     }
 
-    const project = await db.collection("items").findOne({ _id: new ObjectId(projectId) });
+    const project = await db
+      .collection("items")
+      .findOne({ _id: new ObjectId(projectId) });
     if (!project) {
       return res.status(404).json({ error: "Project not found" });
     }
@@ -510,17 +541,29 @@ app.post("/api/tasks", async (req, res) => {
       storyPoints: parseInt(storyPoints) || 0,
       dueDate: dueDate ? new Date(dueDate) : null,
       tags: tags || [],
-      creatorId,                          // ← store real id
+      creatorId, // ← store real id
       creatorEmail: creatorEmail || null,
       createdBy: creatorName || creatorEmail || "Unknown", // display name
       createdAt: new Date(),
-      updatedAt: new Date()
+      updatedAt: new Date(),
     };
 
     const result = await db.collection("tasks").insertOne(newTask);
+    const allTasks = await db.collection("tasks").find({ projectId }).toArray();
+    const totalTasks = allTasks.length;
+    const doneTasks = allTasks.filter((t) => t.status === "done").length;
+    const newProgress =
+      totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
+
+    await db
+      .collection("items")
+      .updateOne(
+        { _id: new ObjectId(projectId) },
+        { $set: { progress: newProgress } },
+      );
     res.status(201).json({
       message: "Task created successfully",
-      task: { ...newTask, _id: result.insertedId }
+      task: { ...newTask, _id: result.insertedId },
     });
   } catch (error) {
     console.error("Error creating task:", error);
@@ -536,29 +579,72 @@ app.put("/api/tasks/:id", async (req, res) => {
       return res.status(400).json({ error: "Invalid task ID" });
     }
 
-    const { requesterId, title, description, assignee, priority, status, storyPoints, dueDate, tags } = req.body;
+    const {
+      requesterId,
+      title,
+      description,
+      assignee,
+      priority,
+      status,
+      storyPoints,
+      dueDate,
+      tags,
+    } = req.body;
 
-    const task = await db.collection("tasks").findOne({ _id: new ObjectId(id) });
+    const task = await db
+      .collection("tasks")
+      .findOne({ _id: new ObjectId(id) });
     if (!task) return res.status(404).json({ error: "Task not found" });
 
     // status-only drag-drop update from anyone allowed? if not, also gate it:
-    const isOnlyStatusChange = Object.keys(req.body).every(k => ['status','requesterId'].includes(k));
+    const isOnlyStatusChange = Object.keys(req.body).every((k) =>
+      ["status", "requesterId"].includes(k),
+    );
 
     if (!isOnlyStatusChange && task.creatorId !== requesterId) {
-      return res.status(403).json({ error: "Only the task creator can edit this task" });
+      return res
+        .status(403)
+        .json({ error: "Only the task creator can edit this task" });
     }
 
-    const updateData = { title, description, assignee, priority, status, 
+    const updateData = {
+      title,
+      description,
+      assignee,
+      priority,
+      status,
       storyPoints: parseInt(storyPoints) || 0,
       dueDate: dueDate ? new Date(dueDate) : null,
       tags: tags || [],
-      updatedAt: new Date() };
+      updatedAt: new Date(),
+    };
 
-    Object.keys(updateData).forEach(key => {
+    Object.keys(updateData).forEach((key) => {
       if (updateData[key] === undefined) delete updateData[key];
     });
 
-    await db.collection("tasks").updateOne({ _id: new ObjectId(id) }, { $set: updateData });
+    await db
+      .collection("tasks")
+      .updateOne({ _id: new ObjectId(id) }, { $set: updateData });
+    const allProjectTasks = await db
+      .collection("tasks")
+      .find({ projectId: task.projectId })
+      .toArray();
+    const totalTasks = allProjectTasks.length;
+    const doneTasks = allProjectTasks.filter((t) =>
+      t._id.toString() === id
+        ? updateData.status === "done"
+        : t.status === "done",
+    ).length;
+    const newProgress =
+      totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
+
+    await db
+      .collection("items")
+      .updateOne(
+        { _id: new ObjectId(task.projectId) },
+        { $set: { progress: newProgress } },
+      );
     res.json({ message: "Task updated successfully" });
   } catch (error) {
     console.error("Error updating task:", error);
@@ -576,44 +662,39 @@ app.delete("/api/tasks/:id", async (req, res) => {
       return res.status(400).json({ error: "Invalid task ID" });
     }
 
-    const task = await db.collection("tasks").findOne({ _id: new ObjectId(id) });
+    const task = await db
+      .collection("tasks")
+      .findOne({ _id: new ObjectId(id) });
     if (!task) return res.status(404).json({ error: "Task not found" });
 
     if (task.creatorId !== requesterId) {
-      return res.status(403).json({ error: "Only the task creator can delete this task" });
+      return res
+        .status(403)
+        .json({ error: "Only the task creator can delete this task" });
     }
 
     await db.collection("tasks").deleteOne({ _id: new ObjectId(id) });
+    const remainingTasks = await db
+      .collection("tasks")
+      .find({ projectId: task.projectId })
+      .toArray();
+    const totalTasks = remainingTasks.length;
+    const doneTasks = remainingTasks.filter((t) => t.status === "done").length;
+    const newProgress =
+      totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
+
+    await db
+      .collection("items")
+      .updateOne(
+        { _id: new ObjectId(task.projectId) },
+        { $set: { progress: newProgress } },
+      );
     res.json({ message: "Task deleted successfully" });
   } catch (error) {
     console.error("Error deleting task:", error);
     res.status(500).json({ error: error.message });
   }
 });
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 app.listen(PORT, () => {
   console.log(`🚀 Server is running on port ${PORT}`);
