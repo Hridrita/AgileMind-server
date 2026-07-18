@@ -1,48 +1,443 @@
 const express = require("express");
 const dotenv = require("dotenv");
 const cors = require("cors");
-const app = express();
-dotenv.config();
+const Groq = require("groq-sdk");
+const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 
-app.use(cors());
+dotenv.config();
+const app = express();
+
+app.use(
+  cors({
+    origin: "http://localhost:3000",
+    credentials: true,
+  }),
+);
 app.use(express.json());
 
-
-
-const { MongoClient, ServerApiVersion } = require('mongodb');
 const uri = process.env.MONGODB_URI;
-PORT = process.env.PORT;
+const PORT = process.env.PORT || 5000;
+const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+const MODEL = "llama-3.3-70b-versatile";
 
-app.get("/", (req, res) => {
-  res.send("server is running fine!");
-});
+let db;
 
-// Create a MongoClient with a MongoClientOptions object to set the Stable API version
+// MongoDB Connection
 const client = new MongoClient(uri, {
   serverApi: {
     version: ServerApiVersion.v1,
     strict: true,
     deprecationErrors: true,
+  },
+});
+
+async function connectDB() {
+  try {
+    await client.connect();
+    db = client.db("AgileMind_AI");
+    console.log("Connected to MongoDB!");
+
+    await db.createCollection("users");
+    await db.createCollection("projects");
+    await db.createCollection("items");
+    await db.createCollection("sprints");
+    await db.createCollection("tasks");
+
+    await db
+      .collection("items")
+      .createIndex({ title: "text", description: "text" });
+    await db.collection("users").createIndex({ email: 1 }, { unique: true });
+
+    console.log("Collections and indexes created!");
+  } catch (err) {
+    console.error("MongoDB connection error:", err);
+  }
+}
+
+connectDB();
+
+app.get("/", (req, res) => {
+  res.send("AgileMind AI Server is running!");
+});
+
+// ==================== ITEMS CRUD OPERATIONS ====================
+
+app.get("/api/items", async (req, res) => {
+  try {
+    const {
+      search,
+      category,
+      minPrice,
+      maxPrice,
+      sort,
+      page = 1,
+      limit = 8,
+    } = req.query;
+    const filter = {};
+    if (search) filter.$text = { $search: search };
+    if (category && category !== "all") filter.category = category;
+    if (minPrice || maxPrice) {
+      filter.price = {};
+      if (minPrice) filter.price.$gte = parseFloat(minPrice);
+      if (maxPrice) filter.price.$lte = parseFloat(maxPrice);
+    }
+    let sortOption = { createdAt: -1 };
+    if (sort === "price-asc") sortOption = { price: 1 };
+    if (sort === "price-desc") sortOption = { price: -1 };
+    if (sort === "rating") sortOption = { rating: -1 };
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const items = await db
+      .collection("items")
+      .find(filter)
+      .sort(sortOption)
+      .skip(skip)
+      .limit(parseInt(limit))
+      .toArray();
+    const total = await db.collection("items").countDocuments(filter);
+    res.json({
+      items,
+      total,
+      page: parseInt(page),
+      totalPages: Math.ceil(total / parseInt(limit)),
+    });
+  } catch (error) {
+    console.error("Error fetching items:", error);
+    res.status(500).json({ error: error.message });
   }
 });
 
-async function run() {
+app.get("/api/items/:id", async (req, res) => {
   try {
-    // Connect the client to the server	(optional starting in v4.7)
-    await client.connect();
-    // Send a ping to confirm a successful connection
-    await client.db("admin").command({ ping: 1 });
-    console.log("Pinged your deployment. You successfully connected to MongoDB!");
-  } finally {
-    // Ensures that the client will close when you finish/error
-    await client.close();
+    const { id } = req.params;
+    if (!ObjectId.isValid(id))
+      return res.status(400).json({ error: "Invalid item ID" });
+    const item = await db
+      .collection("items")
+      .findOne({ _id: new ObjectId(id) });
+    if (!item) return res.status(404).json({ error: "Item not found" });
+    res.json(item);
+  } catch (error) {
+    console.error("Error fetching item:", error);
+    res.status(500).json({ error: error.message });
   }
-}
-run().catch(console.dir);
+});
 
+app.post("/api/items", async (req, res) => {
+  try {
+    const { 
+      title, 
+      shortDescription, 
+      fullDescription, 
+      price, 
+      category, 
+      imageUrl,
+      rating = 0,
+      location = "Online",
+      progress = 0,        // ← নতুন ফিল্ড
+      storyPoints = 0,     // ← নতুন ফিল্ড
+      framework = "Scrum", // ← নতুন ফিল্ড
+      teamSize = 3         // ← নতুন ফিল্ড
+    } = req.body;
+
+    if (!title || !shortDescription || !fullDescription || !price || !category) {
+      return res.status(400).json({ 
+        error: "Please provide all required fields: title, shortDescription, fullDescription, price, category" 
+      });
+    }
+
+    const newItem = {
+      title,
+      shortDescription,
+      fullDescription,
+      price: parseFloat(price),
+      category,
+      imageUrl: imageUrl || "https://via.placeholder.com/300x200/4F46E5/FFFFFF?text=AgileMind",
+      rating: parseFloat(rating) || 0,
+      location: location || "Online",
+      progress: parseInt(progress) || 0,        // ← সংরক্ষণ করা হচ্ছে
+      storyPoints: parseInt(storyPoints) || 0,  // ← সংরক্ষণ করা হচ্ছে
+      framework: framework || "Scrum",          // ← সংরক্ষণ করা হচ্ছে
+      teamSize: parseInt(teamSize) || 3,        // ← সংরক্ষণ করা হচ্ছে
+      createdAt: new Date(),
+      updatedAt: new Date()
+    };
+
+    const result = await db.collection("items").insertOne(newItem);
+    
+    res.status(201).json({
+      message: "Item created successfully",
+      item: { ...newItem, _id: result.insertedId }
+    });
+  } catch (error) {
+    console.error("Error creating item:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.put("/api/items/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: "Invalid item ID" });
+    }
+
+    const { 
+      title, 
+      shortDescription, 
+      fullDescription, 
+      price, 
+      category, 
+      imageUrl,
+      rating,
+      location,
+      progress,        // ← নতুন ফিল্ড
+      storyPoints,     // ← নতুন ফিল্ড
+      framework,       // ← নতুন ফিল্ড
+      teamSize         // ← নতুন ফিল্ড
+    } = req.body;
+
+    const updateData = {
+      title,
+      shortDescription,
+      fullDescription,
+      price: parseFloat(price),
+      category,
+      imageUrl: imageUrl || "https://via.placeholder.com/300x200/4F46E5/FFFFFF?text=AgileMind",
+      rating: parseFloat(rating) || 0,
+      location: location || "Online",
+      progress: parseInt(progress) || 0,
+      storyPoints: parseInt(storyPoints) || 0,
+      framework: framework || "Scrum",
+      teamSize: parseInt(teamSize) || 3,
+      updatedAt: new Date()
+    };
+
+    const result = await db.collection("items").updateOne(
+      { _id: new ObjectId(id) },
+      { $set: updateData }
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(404).json({ error: "Item not found" });
+    }
+
+    res.json({
+      message: "Item updated successfully",
+      item: { ...updateData, _id: id }
+    });
+  } catch (error) {
+    console.error("Error updating item:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.delete("/api/items/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id))
+      return res.status(400).json({ error: "Invalid item ID" });
+    const result = await db
+      .collection("items")
+      .deleteOne({ _id: new ObjectId(id) });
+    if (result.deletedCount === 0)
+      return res.status(404).json({ error: "Item not found" });
+    res.json({ message: "Item deleted successfully" });
+  } catch (error) {
+    console.error("Error deleting item:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ==================== AI ENDPOINTS ====================
+
+// AI Content Generator
+app.post("/api/ai/generate-content", async (req, res) => {
+  try {
+    const { topic, type = "description", length = "medium" } = req.body;
+
+    if (!topic) {
+      return res.status(400).json({ error: "Topic is required" });
+    }
+
+    const lengthGuide = {
+      short: "2-3 sentences",
+      medium: "1-2 paragraphs",
+      long: "3-4 detailed paragraphs",
+    };
+
+    const completion = await groq.chat.completions.create({
+      model: MODEL,
+      messages: [
+        {
+          role: "system",
+          content: `You are a content generation agent for a project management app.
+Think step-by-step first (audience, tone, key selling points), then write.
+Respond ONLY in valid JSON, no markdown, with this exact shape:
+{
+  "reasoning": "1-2 sentence internal reasoning about audience/angle",
+  "title": "short catchy title",
+  "description": "the generated ${type}, length: ${lengthGuide[length]}",
+  "tags": ["tag1","tag2","tag3"]
+}`,
+        },
+        { role: "user", content: `Topic: ${topic}` },
+      ],
+      temperature: 0.7,
+      response_format: { type: "json_object" },
+    });
+
+    const content = JSON.parse(completion.choices[0].message.content);
+    res.json({ ...content, length });
+  } catch (error) {
+    console.error("Error generating content:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// AI Agile Story Generator (feature request -> user story + task breakdown)
+app.post("/api/ai/generate-story", async (req, res) => {
+  try {
+    const { featureRequest } = req.body;
+
+    if (!featureRequest) {
+      return res.status(400).json({ error: "featureRequest is required" });
+    }
+
+    const completion = await groq.chat.completions.create({
+      model: MODEL,
+      messages: [
+        {
+          role: "system",
+          content: `You are an Agile project management AI agent embedded in AgileMind.
+Given a one-line feature request from a project manager, do the following:
+1. Write a proper Agile user story: "As a [user], I want..., so that..."
+2. Break it down into 3-6 concrete tasks.
+3. For each task assign: title, category (one of: Frontend, Backend, Auth, Database, Testing, DevOps),
+   priority (High, Medium, Low), and estimatedHours (number).
+
+Respond ONLY in valid JSON, no markdown, exact shape:
+{
+  "userStory": "As a ... I want ... so that ...",
+  "tasks": [
+    { "title": "...", "category": "...", "priority": "High|Medium|Low", "estimatedHours": 0 }
+  ]
+}`,
+        },
+        { role: "user", content: `Feature request: ${featureRequest}` },
+      ],
+      temperature: 0.5,
+      response_format: { type: "json_object" },
+    });
+
+    const result = JSON.parse(completion.choices[0].message.content);
+    res.json(result);
+  } catch (error) {
+    console.error("Error generating story:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ==================== STATISTICS ENDPOINTS ====================
+
+app.get("/api/stats", async (req, res) => {
+  try {
+    const totalItems = await db.collection("items").countDocuments();
+    const categories = await db.collection("items").distinct("category");
+
+    const categoryStats = await Promise.all(
+      categories.map(async (cat) => {
+        const count = await db
+          .collection("items")
+          .countDocuments({ category: cat });
+        return { category: cat, count };
+      }),
+    );
+
+    res.json({
+      totalItems,
+      categories: categoryStats,
+      averageRating: 4.2,
+      totalUsers: 1250,
+    });
+  } catch (error) {
+    console.error("Error fetching stats:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// AI Expand Description (short -> full)
+app.post("/api/ai/expand-description", async (req, res) => {
+  try {
+    const { title, shortDescription, framework } = req.body;
+
+    if (!shortDescription) {
+      return res.status(400).json({ error: "shortDescription is required" });
+    }
+
+    const completion = await groq.chat.completions.create({
+      model: MODEL,
+      messages: [
+        {
+          role: "system",
+          content: `You are a project documentation agent. Expand a short project description
+into a detailed, professional full description (3-5 sentences) suitable for a project management
+tool. Keep it clear, avoid fluff, mention scope/goal/approach if relevant.
+Respond ONLY in valid JSON: { "fullDescription": "..." }`,
+        },
+        {
+          role: "user",
+          content: `Project title: ${title || "Untitled"}\nFramework: ${framework || "N/A"}\nShort description: ${shortDescription}`,
+        },
+      ],
+      temperature: 0.6,
+      response_format: { type: "json_object" },
+    });
+
+    const result = JSON.parse(completion.choices[0].message.content);
+    res.json(result);
+  } catch (error) {
+    console.error("Error expanding description:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// AI Story Point Estimator (bonus agentic feature)
+app.post("/api/ai/estimate-points", async (req, res) => {
+  try {
+    const { title, shortDescription, fullDescription } = req.body;
+
+    if (!shortDescription && !fullDescription) {
+      return res.status(400).json({ error: "Description is required" });
+    }
+
+    const completion = await groq.chat.completions.create({
+      model: MODEL,
+      messages: [
+        {
+          role: "system",
+          content: `You are an Agile estimation agent. Based on the project description, estimate
+Fibonacci story points (1, 2, 3, 5, 8, 13, 21) reflecting complexity and effort.
+Respond ONLY in valid JSON: { "storyPoints": number, "reasoning": "1-2 sentence justification" }`,
+        },
+        {
+          role: "user",
+          content: `Title: ${title || "Untitled"}\nDescription: ${fullDescription || shortDescription}`,
+        },
+      ],
+      temperature: 0.3,
+      response_format: { type: "json_object" },
+    });
+
+    const result = JSON.parse(completion.choices[0].message.content);
+    res.json(result);
+  } catch (error) {
+    console.error("Error estimating points:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
 
 app.listen(PORT, () => {
-  console.log(`server is running on port ${PORT}`);
+  console.log(`🚀 Server is running on port ${PORT}`);
 });
 
 module.exports = app;
