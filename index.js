@@ -136,7 +136,8 @@ app.post("/api/items", async (req, res) => {
       progress = 0,        // ← নতুন ফিল্ড
       storyPoints = 0,     // ← নতুন ফিল্ড
       framework = "Scrum", // ← নতুন ফিল্ড
-      teamSize = 3         // ← নতুন ফিল্ড
+      teamSize = 3,
+      members = []          
     } = req.body;
 
     if (!title || !shortDescription || !fullDescription || !price || !category) {
@@ -154,10 +155,11 @@ app.post("/api/items", async (req, res) => {
       imageUrl: imageUrl || "https://via.placeholder.com/300x200/4F46E5/FFFFFF?text=AgileMind",
       rating: parseFloat(rating) || 0,
       location: location || "Online",
-      progress: parseInt(progress) || 0,        // ← সংরক্ষণ করা হচ্ছে
-      storyPoints: parseInt(storyPoints) || 0,  // ← সংরক্ষণ করা হচ্ছে
-      framework: framework || "Scrum",          // ← সংরক্ষণ করা হচ্ছে
-      teamSize: parseInt(teamSize) || 3,        // ← সংরক্ষণ করা হচ্ছে
+      progress: parseInt(progress) || 0,        
+      storyPoints: parseInt(storyPoints) || 0,  
+      framework: framework || "Scrum",          
+      teamSize: parseInt(teamSize) || 3,
+      members: members || [],       
       createdAt: new Date(),
       updatedAt: new Date()
     };
@@ -190,10 +192,11 @@ app.put("/api/items/:id", async (req, res) => {
       imageUrl,
       rating,
       location,
-      progress,        // ← নতুন ফিল্ড
-      storyPoints,     // ← নতুন ফিল্ড
-      framework,       // ← নতুন ফিল্ড
-      teamSize         // ← নতুন ফিল্ড
+      progress,       
+      storyPoints,     
+      framework,      
+      teamSize,
+      members         
     } = req.body;
 
     const updateData = {
@@ -209,6 +212,7 @@ app.put("/api/items/:id", async (req, res) => {
       storyPoints: parseInt(storyPoints) || 0,
       framework: framework || "Scrum",
       teamSize: parseInt(teamSize) || 3,
+      members: members || [],
       updatedAt: new Date()
     };
 
@@ -435,6 +439,181 @@ Respond ONLY in valid JSON: { "storyPoints": number, "reasoning": "1-2 sentence 
     res.status(500).json({ error: error.message });
   }
 });
+
+
+// ==================== TASK SCHEMA ====================
+// MongoDB তে Tasks collection এর জন্য Schema তৈরি করুন
+
+// ==================== TASK CRUD OPERATIONS ====================
+
+// Get all tasks for a project
+app.get("/api/projects/:projectId/tasks", async (req, res) => {
+  try {
+    const { projectId } = req.params;
+    if (!ObjectId.isValid(projectId)) {
+      return res.status(400).json({ error: "Invalid project ID" });
+    }
+
+    const tasks = await db.collection("tasks")
+      .find({ projectId: projectId })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.json(tasks);
+  } catch (error) {
+    console.error("Error fetching tasks:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Create new task
+// Create new task
+app.post("/api/tasks", async (req, res) => {
+  try {
+    const { 
+      title, 
+      description, 
+      projectId, 
+      assignee, 
+      priority = "medium",
+      status = "todo",
+      storyPoints = 0,
+      dueDate,
+      tags = [],
+      creatorId,      // ← real user id from session
+      creatorEmail,   // ← real email from session
+      creatorName     // ← for display
+    } = req.body;
+
+    if (!title || !projectId) {
+      return res.status(400).json({ error: "Title and projectId are required" });
+    }
+    if (!creatorId) {
+      return res.status(400).json({ error: "creatorId is required" });
+    }
+    if (!ObjectId.isValid(projectId)) {
+      return res.status(400).json({ error: "Invalid project ID" });
+    }
+
+    const project = await db.collection("items").findOne({ _id: new ObjectId(projectId) });
+    if (!project) {
+      return res.status(404).json({ error: "Project not found" });
+    }
+
+    const newTask = {
+      title,
+      description: description || "",
+      projectId,
+      assignee: assignee || null,
+      priority,
+      status,
+      storyPoints: parseInt(storyPoints) || 0,
+      dueDate: dueDate ? new Date(dueDate) : null,
+      tags: tags || [],
+      creatorId,                          // ← store real id
+      creatorEmail: creatorEmail || null,
+      createdBy: creatorName || creatorEmail || "Unknown", // display name
+      createdAt: new Date(),
+      updatedAt: new Date()
+    };
+
+    const result = await db.collection("tasks").insertOne(newTask);
+    res.status(201).json({
+      message: "Task created successfully",
+      task: { ...newTask, _id: result.insertedId }
+    });
+  } catch (error) {
+    console.error("Error creating task:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Update task — check ownership
+app.put("/api/tasks/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: "Invalid task ID" });
+    }
+
+    const { requesterId, title, description, assignee, priority, status, storyPoints, dueDate, tags } = req.body;
+
+    const task = await db.collection("tasks").findOne({ _id: new ObjectId(id) });
+    if (!task) return res.status(404).json({ error: "Task not found" });
+
+    // status-only drag-drop update from anyone allowed? if not, also gate it:
+    const isOnlyStatusChange = Object.keys(req.body).every(k => ['status','requesterId'].includes(k));
+
+    if (!isOnlyStatusChange && task.creatorId !== requesterId) {
+      return res.status(403).json({ error: "Only the task creator can edit this task" });
+    }
+
+    const updateData = { title, description, assignee, priority, status, 
+      storyPoints: parseInt(storyPoints) || 0,
+      dueDate: dueDate ? new Date(dueDate) : null,
+      tags: tags || [],
+      updatedAt: new Date() };
+
+    Object.keys(updateData).forEach(key => {
+      if (updateData[key] === undefined) delete updateData[key];
+    });
+
+    await db.collection("tasks").updateOne({ _id: new ObjectId(id) }, { $set: updateData });
+    res.json({ message: "Task updated successfully" });
+  } catch (error) {
+    console.error("Error updating task:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Delete task — check ownership
+app.delete("/api/tasks/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { requesterId } = req.query; // sent as ?requesterId=xxx
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: "Invalid task ID" });
+    }
+
+    const task = await db.collection("tasks").findOne({ _id: new ObjectId(id) });
+    if (!task) return res.status(404).json({ error: "Task not found" });
+
+    if (task.creatorId !== requesterId) {
+      return res.status(403).json({ error: "Only the task creator can delete this task" });
+    }
+
+    await db.collection("tasks").deleteOne({ _id: new ObjectId(id) });
+    res.json({ message: "Task deleted successfully" });
+  } catch (error) {
+    console.error("Error deleting task:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 app.listen(PORT, () => {
   console.log(`🚀 Server is running on port ${PORT}`);
