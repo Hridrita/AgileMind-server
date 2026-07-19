@@ -59,6 +59,20 @@ async function connectDB() {
 
 connectDB();
 
+app.use(async (req, res, next) => {
+  if (!db) {
+    try {
+      await client.connect();
+      db = client.db("AgileMind_AI");
+      console.log("Lazy connected to MongoDB!");
+    } catch (err) {
+      console.error("MongoDB lazy connection error:", err);
+      return res.status(500).json({ error: "Database connection failed" });
+    }
+  }
+  next();
+});
+
 app.get("/", (req, res) => {
   res.send("AgileMind AI Server is running!");
 });
