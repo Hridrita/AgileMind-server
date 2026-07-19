@@ -134,11 +134,12 @@ app.post("/api/items", async (req, res) => {
       imageUrl,
       rating = 0,
       location = "Online",
-      progress = 0, // ← নতুন ফিল্ড
-      storyPoints = 0, // ← নতুন ফিল্ড
-      framework = "Scrum", // ← নতুন ফিল্ড
+      progress = 0, 
+      storyPoints = 0, 
+      framework = "Scrum", 
       teamSize = 3,
       members = [],
+      createdBy
     } = req.body;
 
     if (
@@ -170,6 +171,7 @@ app.post("/api/items", async (req, res) => {
       framework: framework || "Scrum",
       teamSize: parseInt(teamSize) || 3,
       members: members || [],
+       createdBy: createdBy || null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };
@@ -467,7 +469,7 @@ Respond ONLY in valid JSON: { "storyPoints": number, "reasoning": "1-2 sentence 
 });
 
 // ==================== TASK SCHEMA ====================
-// MongoDB তে Tasks collection এর জন্য Schema তৈরি করুন
+
 
 // ==================== TASK CRUD OPERATIONS ====================
 
@@ -695,6 +697,165 @@ app.delete("/api/tasks/:id", async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
+
+
+
+
+// ==================== USER SPECIFIC ITEMS ====================
+
+// Get items created by a specific user
+app.get("/api/items/user/:userId", async (req, res) => {
+  try {
+    const { userId } = req.params;
+    
+    if (!userId) {
+      return res.status(400).json({ error: "User ID is required" });
+    }
+
+    // Find items where the creator matches the userId
+    // Assuming items have a 'createdBy' or 'userId' field
+    const items = await db
+      .collection("items")
+      .find({ createdBy: userId })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    res.json(items);
+  } catch (error) {
+    console.error("Error fetching user items:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Update item with user verification
+app.put("/api/items/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { userId } = req.query; // Get userId from query params
+    
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: "Invalid item ID" });
+    }
+
+    // Check if item exists and belongs to user
+    const existingItem = await db.collection("items").findOne({ _id: new ObjectId(id) });
+    if (!existingItem) {
+      return res.status(404).json({ error: "Item not found" });
+    }
+
+    // Check if user owns this item
+    if (existingItem.createdBy !== userId) {
+      return res.status(403).json({ error: "You don't have permission to edit this project" });
+    }
+
+    const {
+      title,
+      shortDescription,
+      fullDescription,
+      price,
+      category,
+      imageUrl,
+      rating,
+      location,
+      progress,
+      storyPoints,
+      framework,
+      teamSize,
+      members,
+    } = req.body;
+
+    // Calculate teamSize from members array if provided
+    let finalTeamSize = teamSize;
+    let finalMembers = members || [];
+
+    if (members && Array.isArray(members)) {
+      finalTeamSize = members.length;
+      finalMembers = members;
+    } else if (teamSize !== undefined) {
+      finalTeamSize = parseInt(teamSize) || 0;
+    }
+
+    const updateData = {
+      title,
+      shortDescription,
+      fullDescription,
+      price: parseFloat(price),
+      category,
+      imageUrl: imageUrl || "https://via.placeholder.com/300x200/4F46E5/FFFFFF?text=AgileMind",
+      rating: parseFloat(rating) || 0,
+      location: location || "Online",
+      progress: parseInt(progress) || 0,
+      storyPoints: parseInt(storyPoints) || 0,
+      framework: framework || "Scrum",
+      teamSize: finalTeamSize,
+      members: finalMembers,
+      updatedAt: new Date(),
+    };
+
+    Object.keys(updateData).forEach(key => {
+      if (updateData[key] === undefined) delete updateData[key];
+    });
+
+    const result = await db
+      .collection("items")
+      .updateOne({ _id: new ObjectId(id) }, { $set: updateData });
+
+    if (result.matchedCount === 0) {
+      return res.status(404).json({ error: "Item not found" });
+    }
+
+    res.json({
+      message: "Item updated successfully",
+      item: { ...updateData, _id: id },
+    });
+  } catch (error) {
+    console.error("Error updating item:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Delete item with user verification
+app.delete("/api/items/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { userId } = req.query;
+    
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: "Invalid item ID" });
+    }
+
+    // Check if item exists and belongs to user
+    const existingItem = await db.collection("items").findOne({ _id: new ObjectId(id) });
+    if (!existingItem) {
+      return res.status(404).json({ error: "Item not found" });
+    }
+
+    // Check if user owns this item
+    if (existingItem.createdBy !== userId) {
+      return res.status(403).json({ error: "You don't have permission to delete this project" });
+    }
+
+    const result = await db
+      .collection("items")
+      .deleteOne({ _id: new ObjectId(id) });
+      
+    if (result.deletedCount === 0) {
+      return res.status(404).json({ error: "Item not found" });
+    }
+    
+    res.json({ message: "Item deleted successfully" });
+  } catch (error) {
+    console.error("Error deleting item:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+
+
+
+
+
+
 
 app.listen(PORT, () => {
   console.log(`🚀 Server is running on port ${PORT}`);
