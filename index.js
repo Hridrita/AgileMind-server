@@ -66,26 +66,61 @@ app.get("/api/items", async (req, res) => {
   try {
     const {
       search,
-      category,
-      minPrice,
-      maxPrice,
+      framework,
+      minPoints,
+      maxPoints,
       sort,
       page = 1,
       limit = 8,
     } = req.query;
+    
     const filter = {};
-    if (search) filter.$text = { $search: search };
-    if (category && category !== "all") filter.category = category;
-    if (minPrice || maxPrice) {
-      filter.price = {};
-      if (minPrice) filter.price.$gte = parseFloat(minPrice);
-      if (maxPrice) filter.price.$lte = parseFloat(maxPrice);
+    
+    // Search by title or description (case insensitive)
+    if (search) {
+      filter.$or = [
+        { title: { $regex: search, $options: 'i' } },
+        { shortDescription: { $regex: search, $options: 'i' } },
+        { fullDescription: { $regex: search, $options: 'i' } }
+      ];
     }
-    let sortOption = { createdAt: -1 };
-    if (sort === "price-asc") sortOption = { price: 1 };
-    if (sort === "price-desc") sortOption = { price: -1 };
-    if (sort === "rating") sortOption = { rating: -1 };
+    
+    // Framework filter
+    if (framework && framework !== 'all') {
+      filter.framework = framework;
+    }
+    
+    // Story Points range
+    if (minPoints || maxPoints) {
+      filter.storyPoints = {};
+      if (minPoints) filter.storyPoints.$gte = parseInt(minPoints);
+      if (maxPoints) filter.storyPoints.$lte = parseInt(maxPoints);
+    }
+
+    // Sorting
+    let sortOption = {};
+    switch (sort) {
+      case 'newest':
+        sortOption = { createdAt: -1 };
+        break;
+      case 'points-asc':
+        sortOption = { storyPoints: 1 };
+        break;
+      case 'points-desc':
+        sortOption = { storyPoints: -1 };
+        break;
+      case 'progress':
+        sortOption = { progress: -1 };
+        break;
+      case 'members':
+        sortOption = { teamSize: -1 };
+        break;
+      default:
+        sortOption = { createdAt: -1 };
+    }
+
     const skip = (parseInt(page) - 1) * parseInt(limit);
+    
     const items = await db
       .collection("items")
       .find(filter)
@@ -93,7 +128,9 @@ app.get("/api/items", async (req, res) => {
       .skip(skip)
       .limit(parseInt(limit))
       .toArray();
+      
     const total = await db.collection("items").countDocuments(filter);
+    
     res.json({
       items,
       total,
