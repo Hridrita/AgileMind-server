@@ -4,12 +4,15 @@ const cors = require("cors");
 const Groq = require("groq-sdk");
 const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 
+
 dotenv.config();
 const app = express();
 
+const verifyAuth = require("./middleware/verifyAuth");
+
 app.use(
   cors({
-    origin: "http://localhost:3000",
+    origin: process.env.FRONTEND_URL,
     credentials: true,
   }),
 );
@@ -143,7 +146,7 @@ app.get("/api/items", async (req, res) => {
   }
 });
 
-app.get("/api/items/:id", async (req, res) => {
+app.get("/api/items/:id",verifyAuth, async (req, res) => {
     res.set("Cache-Control", "no-store");
   try {
     const { id } = req.params;
@@ -160,7 +163,7 @@ app.get("/api/items/:id", async (req, res) => {
   }
 });
 
-app.post("/api/items", async (req, res) => {
+app.post("/api/items",verifyAuth, async (req, res) => {
   try {
     const {
       title,
@@ -225,7 +228,7 @@ app.post("/api/items", async (req, res) => {
   }
 });
 
-app.put("/api/items/:id", async (req, res) => {
+app.put("/api/items/:id",verifyAuth, async (req, res) => {
   try {
     const { id } = req.params;
     if (!ObjectId.isValid(id)) {
@@ -300,7 +303,7 @@ app.put("/api/items/:id", async (req, res) => {
   }
 });
 
-app.delete("/api/items/:id", async (req, res) => {
+app.delete("/api/items/:id",verifyAuth, async (req, res) => {
   try {
     const { id } = req.params;
     if (!ObjectId.isValid(id))
@@ -320,7 +323,7 @@ app.delete("/api/items/:id", async (req, res) => {
 // ==================== AI ENDPOINTS ====================
 
 // AI Content Generator
-app.post("/api/ai/generate-content", async (req, res) => {
+app.post("/api/ai/generate-content",verifyAuth, async (req, res) => {
   try {
     const { topic, type = "description", length = "medium" } = req.body;
 
@@ -364,12 +367,27 @@ Respond ONLY in valid JSON, no markdown, with this exact shape:
 });
 
 // AI Agile Story Generator (feature request -> user story + task breakdown)
-app.post("/api/ai/generate-story", async (req, res) => {
+app.post("/api/ai/generate-story",verifyAuth, async (req, res) => {
   try {
-    const { featureRequest } = req.body;
+    const { featureRequest, userId } = req.body;
 
     if (!featureRequest) {
       return res.status(400).json({ error: "featureRequest is required" });
+    }
+
+    let pastContext = "";
+    if (userId) {
+      const history = await db
+        .collection("storyHistory")
+        .find({ userId })
+        .sort({ createdAt: -1 })
+        .limit(3)
+        .toArray();
+      if (history.length > 0) {
+        pastContext = `\nUser's recent past requests (for context/consistency, don't repeat): ${history
+          .map((h) => h.featureRequest)
+          .join("; ")}`;
+      }
     }
 
     const completion = await groq.chat.completions.create({
@@ -383,6 +401,7 @@ Given a one-line feature request from a project manager, do the following:
 2. Break it down into 3-6 concrete tasks.
 3. For each task assign: title, category (one of: Frontend, Backend, Auth, Database, Testing, DevOps),
    priority (High, Medium, Low), and estimatedHours (number).
+   Use the user's past requests (if given) to keep tone/scope consistent with their project style.${pastContext}
 
 Respond ONLY in valid JSON, no markdown, exact shape:
 {
@@ -399,9 +418,73 @@ Respond ONLY in valid JSON, no markdown, exact shape:
     });
 
     const result = JSON.parse(completion.choices[0].message.content);
+    if (userId) {
+      await db.collection("storyHistory").insertOne({
+        userId,
+        featureRequest,
+        story: result,
+        createdAt: new Date(),
+      });
+    }
     res.json(result);
   } catch (error) {
     console.error("Error generating story:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get("/api/ai/story-history/:userId",verifyAuth, async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const history = await db
+      .collection("storyHistory")
+      .find({ userId })
+      .sort({ createdAt: -1 })
+      .limit(10)
+      .toArray();
+    res.json(history);
+  } catch (error) {
+    console.error("Error fetching story history:", error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+
+app.post("/api/ai/refine-story",verifyAuth, async (req, res) => {
+  try {
+    const { featureRequest, previousStory, feedback } = req.body;
+
+    if (!previousStory || !feedback) {
+      return res.status(400).json({ error: "previousStory and feedback are required" });
+    }
+
+    const completion = await groq.chat.completions.create({
+      model: MODEL,
+      messages: [
+        {
+          role: "system",
+          content: `You are an Agile project management AI agent embedded in AgileMind.
+You previously generated this story+tasks: ${JSON.stringify(previousStory)}
+The user gave this feedback to refine it: "${feedback}"
+Regenerate an improved version applying the feedback. Keep same JSON shape:
+{
+  "userStory": "As a ... I want ... so that ...",
+  "tasks": [
+    { "title": "...", "category": "Frontend|Backend|Auth|Database|Testing|DevOps", "priority": "High|Medium|Low", "estimatedHours": 0 }
+  ]
+}
+Respond ONLY in valid JSON, no markdown.`,
+        },
+        { role: "user", content: `Original feature request: ${featureRequest || "N/A"}` },
+      ],
+      temperature: 0.5,
+      response_format: { type: "json_object" },
+    });
+
+    const result = JSON.parse(completion.choices[0].message.content);
+    res.json(result);
+  } catch (error) {
+    console.error("Error refining story:", error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -435,7 +518,7 @@ app.get("/api/stats", async (req, res) => {
 });
 
 // AI Expand Description (short -> full)
-app.post("/api/ai/expand-description", async (req, res) => {
+app.post("/api/ai/expand-description",verifyAuth, async (req, res) => {
   try {
     const { title, shortDescription, framework } = req.body;
 
@@ -471,7 +554,7 @@ Respond ONLY in valid JSON: { "fullDescription": "..." }`,
 });
 
 // AI Story Point Estimator (bonus agentic feature)
-app.post("/api/ai/estimate-points", async (req, res) => {
+app.post("/api/ai/estimate-points",verifyAuth, async (req, res) => {
   try {
     const { title, shortDescription, fullDescription } = req.body;
 
@@ -511,7 +594,7 @@ Respond ONLY in valid JSON: { "storyPoints": number, "reasoning": "1-2 sentence 
 // ==================== TASK CRUD OPERATIONS ====================
 
 // Get all tasks for a project
-app.get("/api/projects/:projectId/tasks", async (req, res) => {
+app.get("/api/projects/:projectId/tasks",verifyAuth, async (req, res) => {
     res.set("Cache-Control", "no-store");
   try {
     const { projectId } = req.params;
@@ -534,7 +617,7 @@ app.get("/api/projects/:projectId/tasks", async (req, res) => {
 
 // Create new task
 // Create new task
-app.post("/api/tasks", async (req, res) => {
+app.post("/api/tasks",verifyAuth, async (req, res) => {
   try {
     const {
       title,
@@ -611,7 +694,8 @@ app.post("/api/tasks", async (req, res) => {
 });
 
 // Update task — check ownership
-app.put("/api/tasks/:id", async (req, res) => {
+// Update task — check ownership for edit, and assignee for status change
+app.put("/api/tasks/:id",verifyAuth, async (req, res) => {
   try {
     const { id } = req.params;
     if (!ObjectId.isValid(id)) {
@@ -635,15 +719,25 @@ app.put("/api/tasks/:id", async (req, res) => {
       .findOne({ _id: new ObjectId(id) });
     if (!task) return res.status(404).json({ error: "Task not found" });
 
-    // status-only drag-drop update from anyone allowed? if not, also gate it:
+    // Check if this is only a status change
     const isOnlyStatusChange = Object.keys(req.body).every((k) =>
       ["status", "requesterId"].includes(k),
     );
 
-    if (!isOnlyStatusChange && task.creatorId !== requesterId) {
-      return res
-        .status(403)
-        .json({ error: "Only the task creator can edit this task" });
+    if (isOnlyStatusChange) {
+      // Status change: only assignee can change status
+      if (task.assignee !== requesterId) {
+        return res
+          .status(403)
+          .json({ error: "Only the assigned person can change task status" });
+      }
+    } else {
+      // Full edit: only creator can edit
+      if (task.creatorId !== requesterId) {
+        return res
+          .status(403)
+          .json({ error: "Only the task creator can edit this task" });
+      }
     }
 
     const updateData = {
@@ -665,6 +759,7 @@ app.put("/api/tasks/:id", async (req, res) => {
     await db
       .collection("tasks")
       .updateOne({ _id: new ObjectId(id) }, { $set: updateData });
+      
     const allProjectTasks = await db
       .collection("tasks")
       .find({ projectId: task.projectId })
@@ -692,7 +787,7 @@ app.put("/api/tasks/:id", async (req, res) => {
 });
 
 // Delete task — check ownership
-app.delete("/api/tasks/:id", async (req, res) => {
+app.delete("/api/tasks/:id",verifyAuth, async (req, res) => {
   try {
     const { id } = req.params;
     const { requesterId } = req.query; // sent as ?requesterId=xxx
@@ -741,7 +836,7 @@ app.delete("/api/tasks/:id", async (req, res) => {
 // ==================== USER SPECIFIC ITEMS ====================
 
 // Get items created by a specific user
-app.get("/api/items/user/:userId", async (req, res) => {
+app.get("/api/items/user/:userId", verifyAuth, async (req, res) => {
   try {
     const { userId } = req.params;
     
@@ -765,7 +860,7 @@ app.get("/api/items/user/:userId", async (req, res) => {
 });
 
 // Update item with user verification
-app.put("/api/items/:id", async (req, res) => {
+app.put("/api/items/:id",verifyAuth, async (req, res) => {
   try {
     const { id } = req.params;
     const { userId } = req.query; // Get userId from query params
@@ -852,7 +947,7 @@ app.put("/api/items/:id", async (req, res) => {
 });
 
 // Delete item with user verification
-app.delete("/api/items/:id", async (req, res) => {
+app.delete("/api/items/:id",verifyAuth, async (req, res) => {
   try {
     const { id } = req.params;
     const { userId } = req.query;
